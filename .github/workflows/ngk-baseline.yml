@@ -1,0 +1,1165 @@
+# Draf P3 untuk tinjauan lokal. Usulan tujuan setelah disetujui: .github/workflows/ngk-baseline.yml
+# Ambil kandidat M22 yang sudah disiapkan di perangkat. Jangan mengubah source di runner.
+# Hanya satu CMS terenkripsi setelah persetujuan. Sertifikat publik dikunci di M30.
+# Tanpa push, pembuatan paket flash atau pemasangan kernel.
+name: NGK 4.9.337 / beryllium / 10.3.7-NSE
+'on':
+  workflow_dispatch:
+    inputs:
+      controller_sha:
+        description: 'SHA 40 digit pengendali s-caf yang telah ditinjau'
+        required: true
+        type: string
+      candidate_sha:
+        description: 'SHA commit kandidat lokal M22 yang sudah ditinjau dan disetujui'
+        required: true
+        type: string
+      accept_inputs:
+        description: 'Masukan M22 dan risiko asal alat M24 sudah disetujui secara terpisah'
+        required: true
+        type: boolean
+        default: false
+      accept_retention:
+        description: 'Penerima dan unggahan satu arsip terenkripsi selama 7 hari sudah disetujui'
+        required: true
+        type: boolean
+        default: false
+      accept_u02:
+        description: 'I11 telah ditinjau dan eksekusi U02 ini diizinkan'
+        required: true
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: ngk-beryllium-comparison
+  cancel-in-progress: false
+jobs:
+  baseline:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'ImPeekaboo/NGK_android_kernel_xiaomi_sdm845' &&
+      github.repository_id == '1511277800' && github.ref == 'refs/heads/s-caf' &&
+      github.workflow_sha == github.sha && inputs.controller_sha == github.sha &&
+      inputs.candidate_sha == '5f3b938fde9c986d27d11d0845f0cb1a88abe769' &&
+      inputs.candidate_sha != github.sha && inputs.accept_inputs && inputs.accept_retention && inputs.accept_u02
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      REVIEWED: ${{ inputs.controller_sha }}
+      CONTROL: ${{ github.workflow_sha }}
+      DEFINITION: ${{ github.workflow_ref }}
+    steps:
+      - name: Periksa pengendali dan siapkan ruang baru
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$RUNNER_OS/$RUNNER_ARCH" == Linux/X64 && "$(uname -m)" == x86_64 ]]
+          [[ "$GITHUB_REF" == refs/heads/s-caf && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$DEFINITION" == "$GITHUB_REPOSITORY/.github/workflows/ngk-baseline.yml@refs/heads/s-caf" ]]
+          [[ "$REVIEWED" =~ ^[0-9a-f]{40}$ && "$CONTROL" == "$REVIEWED" && "$GITHUB_SHA" == "$REVIEWED" ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_SHA" != "$CONTROL" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && -n "$RUNNER_TEMP" && "$EUID" != 0 ]]
+          mkdir -m 700 -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          printf 'Pengendali %s, run %s, Linux x64\n' "$CONTROL" "$GITHUB_RUN_ID"
+      - name: Aturan identitas Git dan inventaris NGK
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          set -o noclobber
+          cat >check.py <<'NGK_PY'
+          # Python pengendali di runner. Tidak mengimpor kode dari repo yang diperiksa.
+          import collections, datetime, email.utils, hashlib, json, lzma, os, re, shutil
+          import stat, struct, subprocess, sys, tempfile, urllib.request, zlib
+          from pathlib import Path
+
+          ROOT = Path.cwd()
+          SRC, TOOL, OUT, LOG, PKG, ADDON, HOME = [ROOT / x for x in
+              ('ngk', 'proton', 'out', 'evidence', 'debian', 'addon', 'empty')]
+          LINK, SUB, REL = 'drivers/kernelsu', 'KernelSU', '../KernelSU/kernel'
+          DEP = SRC / SUB
+          FORK = 'ImPeekaboo/NGK_android_kernel_xiaomi_sdm845'
+          NGK = '294d27e2ffbd55dc78db0a5b4ad59eea9373c706'
+          BASE_TREE = '86e1fcd1f30aa8a5d58515761941c7e602aa76b9'
+          CANDIDATE = os.environ.get('CANDIDATE_SHA', '')
+          CANDIDATE_TREE = '5ae661de6727ed3577e1d280cce0c0150e3fd6c6'
+          LEGACY = 'e228197906985d8c6b8bbbe5a386b2a83b0db104'
+          PROTON = '9fb011b183fe7e69b04b873ef6533b4b077e3c5e'
+          LOCK = {
+              SRC: (FORK, CANDIDATE, CANDIDATE_TREE),
+              DEP: ('tiann/KernelSU', LEGACY, 'e806378412a1b8923ebfadef81ed8c4e082ceab8'),
+              TOOL: ('kdrag0n/proton-clang', PROTON, 'bdcbfbc8ad581fccbaba44c5668ee49c46901e67'),
+          }
+          WG = 'scripts/net/wireguard/tools/wg-quick/wg'
+          META = {DEP: (305, '0a8a80d6c738ca23c5accde5f60391e126e6c373c9497955770e5a1c1a1fe7be'),
+                  TOOL: (1208, 'c51bc5850082686a098a1c3a4de794c4e8a52aca27050c120b5e1f23888e2902')}
+          M03 = '''compile-beryllium.sh
+          compile.sh
+          kernel/Makefile
+          scripts/setlocalversion
+          firmware/Makefile
+          arch/arm64/boot/dts/qcom/Makefile
+          arch/arm64/boot/Makefile
+          scripts/Makefile.lib
+          init/Kconfig
+          arch/Kconfig
+          Makefile
+          arch/arm64/kernel/vdso/Makefile
+          arch/arm64/kernel/vdso32/Makefile
+          arch/arm64/configs/nogravity_defconfig
+          arch/arm64/configs/beryllium_stock_defconfig'''.split()
+          M17 = '''arch/arm64/boot/dts/qcom/perseus-p0.dtsi
+          arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi
+          firmware/novatek_nt36672_e10_hw01.fw.ihex
+          firmware/novatek_nt36672_e10_hw02.fw.ihex
+          arch/arm64/boot/dts/qcom/SE_NSE/NSE/perseus-p0.dtsi
+          arch/arm64/boot/dts/qcom/SE_NSE/NSE/sdm845-xiaomi-common.dtsi
+          firmware/touch_fw_variant/10.3.7/novatek_nt36672_e10_hw01.fw.ihex
+          firmware/touch_fw_variant/10.3.7/novatek_nt36672_e10_hw02.fw.ihex'''.split()
+          M23 = '''bin/aarch64-linux-gnu-ar
+          bin/aarch64-linux-gnu-as
+          bin/aarch64-linux-gnu-elfedit
+          bin/aarch64-linux-gnu-ld
+          bin/aarch64-linux-gnu-ld.bfd
+          bin/aarch64-linux-gnu-ld.gold
+          bin/aarch64-linux-gnu-nm
+          bin/aarch64-linux-gnu-objcopy
+          bin/aarch64-linux-gnu-objdump
+          bin/aarch64-linux-gnu-ranlib
+          bin/aarch64-linux-gnu-readelf
+          bin/aarch64-linux-gnu-size
+          bin/aarch64-linux-gnu-strip
+          bin/arm-linux-gnueabi-ar
+          bin/arm-linux-gnueabi-as
+          bin/arm-linux-gnueabi-elfedit
+          bin/arm-linux-gnueabi-ld
+          bin/arm-linux-gnueabi-ld.bfd
+          bin/arm-linux-gnueabi-nm
+          bin/arm-linux-gnueabi-objcopy
+          bin/arm-linux-gnueabi-objdump
+          bin/arm-linux-gnueabi-ranlib
+          bin/arm-linux-gnueabi-readelf
+          bin/arm-linux-gnueabi-size
+          bin/arm-linux-gnueabi-strip
+          bin/clang-13
+          bin/lld
+          bin/llvm-ar
+          bin/llvm-dis
+          lib/LLVMgold.so'''.split()
+          SAFE_ENV = dict(PATH='/usr/bin:/bin', HOME=str(HOME), LANG='C', LC_ALL='C', TZ='UTC',
+              GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0',
+              GIT_NO_REPLACE_OBJECTS='1', GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='https')
+
+          class Stop(Exception):
+              pass
+
+          def need(ok, reason):
+              if not ok:
+                  raise Stop(reason)
+
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+
+          def oid(kind, data):
+              return hashlib.sha1(f'{kind} {len(data)}\0'.encode() + data).hexdigest()
+
+          def lines(items):
+              return ''.join(s + '\n' for s in items).encode('ascii')
+
+          def run(*args, data=b'', output=subprocess.PIPE, timeout=1800, what='alat host'):
+              capture = subprocess.PIPE if output == subprocess.PIPE else subprocess.STDOUT
+              p = subprocess.run(args, env=SAFE_ENV, input=data, stdout=output,
+                                 stderr=capture, timeout=timeout)
+              need(p.returncode == 0, f'{what} rc={p.returncode}')
+              return p.stdout
+
+          def git(root, *args, data=b''):
+              return run('git', '-C', root, '-c', 'core.hooksPath=/dev/null', '-c',
+                         'core.autocrlf=false', '-c', 'core.filemode=true', *args,
+                         data=data, what='git ' + args[0])
+
+          def check_id(candidate, control):
+              need(candidate == '5f3b938fde9c986d27d11d0845f0cb1a88abe769' and candidate not in
+                   (control, NGK, CANDIDATE_TREE, BASE_TREE, LEGACY, '0'*40), 'SHA kandidat')
+
+          def check_parent():
+              # Kedua tree dikunci. Satu-satunya induk wajib acuan D14.
+              need(git(SRC,'rev-list','--parents','-n','1','HEAD').split() ==
+                   [CANDIDATE.encode(), NGK.encode()], 'induk kandidat')
+              need(git(SRC,'rev-parse','HEAD^1^{tree}').strip().decode() == BASE_TREE,
+                   'tree acuan D14')
+              need(git(SRC,'diff-tree','-r','--no-renames','--no-ext-diff','--no-textconv',
+                       '--no-commit-id','--name-only','-z',NGK,'HEAD','--') == (LINK+'\0').encode(),
+                   'selisih kandidat terhadap D14')
+              original = git(SRC, 'cat-file', 'blob', NGK + ':' + LINK)
+              need(len(original) == 108 and oid('blob',original) == 'c31df4daf70a07098d23c3e7876396a586934243'
+                   and sha(original) == 'e98ed7c87fad62efd45b21c4c79db469babff300d3d01410898e933340c9f2d9',
+                   'identitas tautan acuan')
+              print('Acuan D14', NGK, BASE_TREE, 'kandidat', CANDIDATE, CANDIDATE_TREE, flush=True)
+
+          def fetch(root):
+              repo, commit, tree = LOCK[root]
+              root.mkdir()
+              git(root, 'init', '--quiet', '--template=')
+              shallow = [] if root == DEP else ['--depth=2' if root == SRC else '--depth=1']
+              git(root, '-c', 'fetch.fsckObjects=true', '-c', 'http.followRedirects=false',
+                  'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', *shallow,
+                  'https://github.com/' + repo + '.git', commit)
+              git(root, 'update-ref', '--no-deref', 'HEAD', commit)
+              git(root, 'fsck', '--full', '--no-reflogs')
+              need(git(root, 'rev-parse', 'HEAD', 'HEAD^{tree}').split() ==
+                   [commit.encode(), tree.encode()], 'identitas Git')
+              if root == SRC:
+                  check_parent()
+              # Hanya indeks commit yang telah diperiksa. Acuan D14 tidak diekstrak.
+              git(root, 'read-tree', commit)
+              if root == DEP:
+                  history = sorted(git(root, 'rev-list', '--parents', commit).decode().splitlines())
+                  ids = [x.split()[0] for x in history]
+                  need(git(root, 'rev-parse', '--is-shallow-repository').strip() == b'false' and
+                       len(set(ids)) == len(history) == 602 and
+                       [x for x in history if ' ' not in x] == ['fa71c6cfe121d10c9d5f6d546b9153614c39e9a3'] and
+                       sha(lines(ids)) == '76c6c5bc77be601e374f02d7fdfa84555f6b3970fc5c7915a573c6d63d7f49d9' and
+                       sha(lines(history)) == 'f7861e1931d5030d3b2c81b82eeb73503603ecfe6fbc5e4bf0f2b1ac0ccdaa14', 'riwayat M22')
+              print('Git', repo, commit, tree, flush=True)
+
+          # Entri memuat mode, ID objek, ukuran dan SHA-256 isi. Direktori dihitung tersendiri.
+          def metadata(rows, paths):
+              return sha(lines(f'{rows[p][0]} {rows[p][1]} {rows[p][2]} {p}' for p in sorted(paths)))
+
+          def inventory(rows, paths, prefix=''):
+              return b''.join(f'{rows[p][0]} {rows[p][3]} {prefix}{p}\0'.encode('ascii') for p in sorted(paths))
+
+          def tree_id(rows):
+              dirs = collections.defaultdict(list)
+              for p, (mode, obj, _, _) in rows.items():
+                  parent, _, name = p.rpartition('/')
+                  dirs[parent].append((name, mode, obj))
+              def visit(folder):
+                  def key(r):
+                      return r[0] + ('/' if r[1] == '040000' else '')
+                  buf = bytearray()
+                  for name, mode, obj in sorted(dirs[folder], key=key):
+                      if mode == '040000':
+                          target = visit((folder + '/' if folder else '') + name)
+                          need(obj == target, 'tree internal')
+                      buf.extend((mode.lstrip('0') + ' ' + name + '\0').encode('ascii') + bytes.fromhex(obj))
+                  return oid('tree', buf)
+              return visit('')
+
+          def read_index(root):
+              rows = {}
+              for raw in git(root, 'ls-tree', '-r', '-t', '-l', '-z', '--full-tree', 'HEAD').split(b'\0')[:-1]:
+                  header, name = raw.split(b'\t', 1)
+                  mode, kind, obj, size = header.decode().split()
+                  p = name.decode('ascii')
+                  need(p not in rows and not any(x.lower() in ('', '.', '..', '.git') for x in p.split('/'))
+                       and not re.search(r'[\x00-\x1f\\]', p), 'nama Git')
+                  expect = {'100644':'blob','100755':'blob','120000':'blob','040000':'tree','160000':'commit'}
+                  need(expect.get(mode) == kind and (kind != 'commit' or
+                       (root == SRC and p == SUB and obj == LEGACY)), 'mode Git')
+                  rows[p] = (mode, obj, 0 if size == '-' else int(size), obj if kind == 'commit' else None)
+              need(tree_id(rows) == LOCK[root][2], 'tree Git')
+              if root in META:
+                  need((len(rows), metadata(rows, rows)) == META[root], 'daftar M18')
+              else:
+                  need(rows['drivers'][1] == '59a477faaa594035251b834666482f8051d643d1' and
+                       rows[LINK][:3] == ('120000','9e51d0d62734da64fbbd790d6ba5da0990562f8a',18), 'kandidat M22')
+              return rows
+
+          def blobs(root, rows):
+              paths = sorted(p for p, r in rows.items() if r[0] not in ('040000','160000'))
+              with tempfile.TemporaryFile(dir=ROOT) as req:
+                  req.write(lines(rows[p][1] for p in paths))
+                  req.seek(0)
+                  with subprocess.Popen(['git','-C',root,'cat-file','--batch'], stdin=req,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=SAFE_ENV) as proc:
+                      try:
+                          for p in paths:
+                              mode, obj, size, _ = rows[p]
+                              need(proc.stdout.readline() == f'{obj} blob {size}\n'.encode(), 'header blob')
+                              data = proc.stdout.read(size)
+                              need(len(data) == size and proc.stdout.read(1) == b'\n' and
+                                   oid('blob', data) == obj, 'isi blob')
+                              yield p, data
+                          need(not proc.stdout.read(1) and proc.wait() == 0, 'akhir batch')
+                      finally:
+                          if proc.poll() is None:
+                              proc.kill()
+
+          def m19(rows):
+              items = {p for p,v in rows.items() if v[0] != '040000'}
+              stable = items - {SUB, LINK}
+              regular = {p for p in items if rows[p][0].startswith('100')}
+              relative = stable - regular
+              total = 'd5dc7e9a8be68bca8aa0e0eb579dcadd58d5b04cbcad6e18df137d3c3dbdf875'
+              for group, count, expected in [
+                  (items,65013,total),
+                  (stable,65011,'73e1533f4bf8804e462e15d22d3c00ac8e575aeb0331aa9fecfe5a16fbc51a12'),
+                  (regular,64946,'fb748442e7c55f20798c3280ef90f7736676361c4c50f1de1e95f3d3c21709df'),
+                  (relative,65,'11799926bfa4786d4c0536f0f0fef1ffaf5ae91133db206e939b49b051302f60')]:
+                  need(len(group) == count and sha(inventory(rows,group)) == expected, 'inventaris M19/M22')
+              cases = collections.defaultdict(list)
+              for p in sorted(items):
+                  cases[p.lower()].append(p)
+              pairs = sorted(v for v in cases.values() if len(v) > 1)
+              need(len(pairs) == 12 and sha(lines(' '.join(v) for v in pairs)) ==
+                   'bbcbe84ae3335a8fb6a0ad02b775a612cfbd15982376aeca9519685aeedee009', 'kapitalisasi M19')
+              selected = sorted(M03 + M17)
+              need(len(set(selected)) == 23 and sha(lines(f'{p} {rows[p][0]} {rows[p][1]} {rows[p][3]}'
+                   for p in selected)) == 'c71d706ccf6a76f7d6dbc67e61793cfb6cb8131fb260d57d8fd86912bd675204', 'varian M21')
+              parser = [p for p in regular if p.startswith(('scripts/kconfig/','scripts/dtc/','scripts/genksyms/'))
+                        and p.endswith('_shipped')]
+              need(len(parser) == 10 and sha(inventory(rows,parser)) ==
+                   '192195c3c4b5b9d4c3d2d86797f2a16109ac8d58b582ce7014fa641671d6c6cc', 'parser M22')
+              need(rows[WG][3] == '86fa4af68ab12ff8128c2998f00d36cc8978e881cea27da26fd86a92bebeb2d0'
+                   and rows['COPYING'][3] == 'af8067302947c01fd9eee72befa54c7e3ef8a48fecde7fd71277f2290b2bf0f7', 'WG/COPYING')
+              print('M19/M22 kandidat lokal', total, flush=True)
+          NGK_PY
+      - name: Aturan pemeriksaan tautan dan pengambilan masukan
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          test -f check.py && test ! -L check.py
+          cat >>check.py <<'NGK_PY'
+
+          def links_within(rows, links, ngk=False):
+              # Periksa tiap komponen tujuan sebelum membuat tautan.
+              result = []
+              for p, target in sorted(links.items()):
+                  todo = collections.deque(p.split('/'))
+                  parts, seen = [], set()
+                  while todo:
+                      name = todo.popleft()
+                      if name == '.':
+                          continue
+                      if name == '..':
+                          need(parts, 'tautan keluar akar')
+                          parts.pop()
+                          continue
+                      need(name and name.lower() != '.git', 'komponen tautan')
+                      current = '/'.join(parts + [name])
+                      if current in links:
+                          value = links[current]
+                          need(current not in seen and len(seen) < 40 and value and
+                               not value.startswith('/') and '\\' not in value, 'rantai tautan')
+                          seen.add(current)
+                          todo.extendleft(reversed(value.split('/')))
+                          continue
+                      if current not in rows:
+                          need(ngk and p == WG and target == '../wg' and not todo and
+                               current == 'scripts/net/wireguard/tools/wg', 'tujuan hilang')
+                          break
+                      if todo:
+                          need(rows[current][0] == '040000', 'perantara bukan direktori')
+                      parts.append(name)
+                  else:
+                      dest = '/'.join(parts)
+                      need(dest and p != WG, 'tujuan tak terduga')
+                      if p == LINK:
+                          need(dest == 'KernelSU/kernel' and seen == {LINK} and
+                               rows[dest][0] == '040000', 'lokasi dependensi lama')
+                      if not ngk:
+                          need(rows[dest][0] in ('100644','100755'), 'tujuan alat')
+                          result.append(f'{p} {target} {dest} {rows[dest][0]}')
+              if not ngk:
+                  need(len(result) == 25 and sha(lines(result)) ==
+                       '84923ba5e226753c5c4251a422f3d20c52d10393ddd87b7d8f54157ce7661b45', 'tautan Proton')
+
+          # M29 menambah cakupan M23. Inventaris penuh M18 dan semua tautan tetap wajib.
+          def tool_paths(rows):
+              executable = [p for p,r in rows.items() if r[0] == '100755']
+              need(len(executable) == 169 and metadata(rows,executable) ==
+                   '631d5926f97cd081ff90201b04dc0d186069236d1c8e0fcd144c85a6ac9e9c82', 'inventaris executable Proton')
+              scripts = {'bin/git-clang-format':'6f7ba0443886b157c4e388225178c9c2debdfa7740296d4b9a0371554e0f71f2',
+                         'bin/hmaptool':'cc2b4ca451fe08e2b5eacbd6e0281e4670ee597073966bd69340b6618d31c66e',
+                         'lib/clang/13.0.0/bin/hwasan_symbolize':'1c2eee98adac30d5b956031653ea3ad386dbb2c54568192973b1d74403af8fdd'}
+              need(all(rows[p][3] == digest for p,digest in scripts.items()),'skrip pendamping Proton')
+              targets = [p for p in executable if '/bin/' in '/'+p and p not in scripts]
+              libs = [p for p,r in rows.items() if p.startswith('lib/') and p.count('/') == 1
+                      and '.so' in p and r[0] == '100644']
+              targets += libs + ['lib/bfd-plugins/libdep.so']
+              need(len(libs) == 6 and len(set(targets)) == len(targets) == 158 and set(M23) <= set(targets)
+                   and all(re.fullmatch(r'[a-zA-Z0-9_./+-]+',p) for p in targets) and metadata(rows,targets) ==
+                   'bc22f70bf81c0ca813450f998d51389ee136ce4e5b7fd39721939954d799fc44','cakupan ELF M29')
+              return sorted(targets)
+
+          def examine(root):
+              rows, links = read_index(root), {}
+              for p, data in blobs(root, rows):
+                  rows[p] = (*rows[p][:3], sha(data))
+                  if rows[p][0] == '120000':
+                      links[p] = data.decode('ascii')
+              actual = inventory(rows, (p for p,r in rows.items() if r[0] != '040000'))
+              (LOG / (root.name + '.inputs')).write_bytes(actual)
+              print('SHA-256 inventaris aktual', root.name, sha(actual), flush=True)
+              if root == SRC:
+                  m19(rows)
+                  need(links.get(LINK) == REL and rows[LINK][3] ==
+                       '01426f5015379971904e13a80131abe5e5b12873c39eda8be01399fee9d6e507', 'tautan kandidat M22')
+              elif root == DEP:
+                  need(sha(actual) == 'ea6408e0926d372a7669cb87d5d17e0c3e600697597a32089bdbe8dc065d4bad',
+                       'isi lengkap dependensi M27')
+                  section = [p for p in rows if p.startswith('kernel/')]
+                  files = [p for p in section if rows[p][0].startswith('100')]
+                  need(not links and len(files) == 35 and rows['kernel'][1] == '0f57af6cae9842a564434b02a4cb04a530cdbaeb'
+                       and metadata(rows,section) == 'a64af27c7f89fd386bd438e145f9e72cea4d9b2d9f8dfa3a4fe440bef51cfd1a'
+                       and sha(inventory(rows,files)) == '5290b2b429a80a34280acad9cfcc16b6fd06d53df7d3a8cc1002f92ce10d80d0'
+                       and sha(inventory(rows,files,'KernelSU/')) == '57235086fe7827420f31146f83654b13331c1fc6ce2e66a5167a9cfad9c549c2', 'subtree M20/M22')
+                  need(rows['kernel/LICENSE'][3] == '8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643'
+                       and rows['LICENSE'][3] == '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
+                       and rows['kernel/Makefile'][3] == '45c05f24f1ce9e43b16495599140cc2422ad800ffbdee94120392a6a7e217d07', 'dependensi M14/M17')
+              else:
+                  executable = [p for p,r in rows.items() if p.startswith('bin/') and r[0] == '100755']
+                  need(len(executable) == 122 and metadata(rows,executable) ==
+                       'd283db312ef20d5c7e64bd43ebcc27df65fe93c38ad4254ec2b3abc06125d5a4'
+                       and metadata(rows,M23) == '3bcc1bfeac128d2610294a6ef58aa26ba2d6905d734dd9cbc0d6c98ec1e81c39'
+                       and rows['LICENSE'][3] == '8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee', 'alat M20/M23')
+                  links_within(rows, links)
+                  for p in M23:
+                      print('SHA-256', p, rows[p][3])
+              return rows, links
+
+          def check_layout(rows, links, dep):
+              # Tampilan gabungan untuk validasi saja. Seluruh byte berasal dari indeks Git.
+              need(rows[SUB] == ('160000',LEGACY,0,LEGACY) and links[LINK] == REL,
+                   'masukan M22 belum siap')
+              full = {**rows, SUB:('040000',LOCK[DEP][2],0,None)}
+              full.update({SUB+'/'+p: v for p,v in dep.items()})
+              links_within(full, links, True)
+
+          def index_paths(rows):
+              # Gitlink diperoleh terpisah pada SHA tetap. Nama dipisahkan NUL.
+              return b''.join(p.encode('ascii') + b'\0' for p in sorted(rows)
+                              if rows[p][0] in ('100644','100755','120000'))
+
+          def checkout_verified(root, rows):
+              # Satu checkout dari indeks. Tanpa patch, penggantian tautan atau opsi paksa.
+              need(set(os.listdir(root)) == ({'.git', SUB} if root == SRC else {'.git'}),
+                   'direktori checkout berisi data lain')
+              previous = os.umask(0o022)
+              try:
+                  git(root, 'checkout-index', '--stdin', '-z', data=index_paths(rows))
+              finally:
+                  os.umask(previous)
+
+          def clean_index(folder):
+              for extra in [(), ('--cached',)]:
+                  need(not git(folder,'diff',*extra,'--no-ext-diff','--no-textconv',
+                               '--ignore-submodules=none','--name-only','-z','HEAD','--'),
+                       'isi atau indeks berbeda dari commit terkunci')
+
+          def audit(root, rows, links):
+              folder = root
+              need(folder.is_dir() and not folder.is_symlink() and stat.S_ISDIR((folder/'.git').lstat().st_mode)
+                   and git(folder,'rev-parse','HEAD').strip().decode() == LOCK[root][1]
+                   and git(folder,'rev-parse','--show-toplevel').strip().decode() == str(folder), 'akar Git')
+              seen = set()
+              def walk(base):
+                  for entry in os.scandir(base):
+                      p = os.path.relpath(entry.path, folder)
+                      if p == '.git':
+                          continue
+                      need(p in rows and p not in seen, 'berkas tambahan')
+                      seen.add(p)
+                      st = entry.stat(follow_symlinks=False)
+                      mode, obj, size, checksum = rows[p]
+                      if mode in ('040000','160000'):
+                          need(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid(), 'direktori')
+                          if mode == '040000':
+                              walk(entry.path)
+                      elif mode == '120000':
+                          need(stat.S_ISLNK(st.st_mode) and os.readlink(entry.path) == links[p] and
+                               sha(links[p].encode()) == checksum, 'isi symlink')
+                      else:
+                          need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == size and
+                               stat.S_IMODE(st.st_mode) == int(mode[-3:],8), 'mode berkas')
+                          with open(entry.path,'rb') as f:
+                              need(hashlib.file_digest(f,'sha256').hexdigest() == checksum, 'perubahan isi')
+              walk(folder)
+              need(seen == set(rows), 'masukan tidak lengkap')
+              if root == SRC:
+                  need((SRC/LINK).resolve(strict=True) == SRC/SUB/'kernel' and
+                       git(SRC/LINK,'rev-parse','--show-toplevel').strip().decode() == str(SRC/SUB), 'resolusi Git')
+              clean_index(folder)
+
+          class FixedURL(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  raise Stop('pengalihan URL')
+
+          def get(url, limit, digest=None):
+              client = urllib.request.build_opener(urllib.request.ProxyHandler({}), FixedURL())
+              with client.open(url,timeout=60) as response:
+                  data = response.read(limit+1)
+                  need(response.status == 200 and 0 < len(data) <= limit, 'HTTP/ukuran')
+              if digest is not None:
+                  need(len(data) == limit and sha(data) == digest, 'byte Debian berubah')
+              return data
+
+          DEB = 'pool/main/b/bc/bc_1.07.1-3+b1_amd64.deb'
+          INDEX = 'main/binary-amd64/Packages.xz'
+          FILES = {
+              'InRelease': ('dists/bookworm/InRelease',151075,'77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa'),
+              'Packages.xz': ('dists/bookworm/'+INDEX,8790396,'9e0b5aabb2465b3d2e7a7fe27f9913846277833f7a2826e7767acccff5b588c5'),
+              'bc.deb': (DEB,109648,'baaa4e935c5e3bcd57d4f2f4e7a1ddc67bd4eb8629d98f97a696548849ae01ac'),
+          }
+          IMAGE = 'docker.io/library/buildpack-deps@sha256:d58d31e7fb9803d0479ba69caa3e077e2653152ab179caa7f8dce7405d60a1d6'
+          IMAGE_ID = 'sha256:f23e2d15b9de6536ef536729732dc5a4560ee10ebfc6ecb748b8d24f3deb0156'
+
+          def acquire():
+              api = 'https://api.github.com/repos/' + FORK
+              info = json.loads(get(api,131072))
+              need(info['id'] == 1511277800 and info['fork'] and not info['private'] and
+                   info['full_name'] == FORK and info['default_branch'] == 's-caf' and
+                   info['parent']['id'] == info['source']['id'] == 222147882, 'fork M21')
+              need(info['parent']['full_name'] == info['source']['full_name'] ==
+                   'Pierre2324/NGK_android_kernel_xiaomi_sdm845', 'induk NGK')
+              for ref, expect in [('s-caf',os.environ['CONTROL']),('t-caf-latest',NGK)]:
+                  need(json.loads(get(api+'/git/ref/heads/'+ref,16384))['object']['sha'] == expect, 'ref berubah')
+              for name,(url,size,digest) in FILES.items():
+                  (PKG/name).write_bytes(get('https://deb.debian.org/debian/'+url,size,digest))
+              for root in (SRC,DEP,TOOL):
+                  fetch(root)
+              run('docker','pull','--platform=linux/amd64',IMAGE,what='pull M24')
+              specs = json.loads(run('docker','image','inspect',IMAGE))[0]
+              need(specs['Id'] == IMAGE_ID and specs['Architecture'] == 'amd64' and specs['Os'] == 'linux'
+                   and not specs['Config'].get('Volumes'), 'citra M24')
+              print('ID image',IMAGE_ID,flush=True)
+          NGK_PY
+      - name: Aturan verifikasi Debian dan isolasi kompilasi
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          test -f check.py && test ! -L check.py
+          cat >>check.py <<'NGK_PY'
+
+          # Hanya proses Docker yang menerima bind mount. Tidak ada token atau soket host.
+          def container_cmd(script, mounts, interactive=False):
+              flags = ['docker','run','--rm','--pull=never','--network=none','--read-only',
+                       '--cap-drop=ALL','--security-opt=no-new-privileges','--pids-limit=1024',
+                       '--user',f'{os.getuid()}:{os.getgid()}','--hostname=ngk-actions',
+                       '--tmpfs','/tmp:rw,nosuid,nodev,size=1024m,mode=1777','--entrypoint=/usr/bin/env']
+              for source, target, writable in mounts:
+                  need(source.is_dir() and not source.is_symlink() and source.parent == ROOT
+                       and ',' not in str(source) and (not writable or source in (ADDON,OUT)), 'batas mount')
+                  mode = '' if writable else ',readonly'
+                  flags += ['--mount', f'type=bind,src={source},dst={target}{mode}']
+              if interactive:
+                  flags.append('-i')
+              return [*flags, IMAGE_ID, '-i','HOME=/tmp/home','LC_ALL=C','TZ=UTC',
+                         'PATH=/usr/sbin:/usr/bin:/sbin:/bin','GIT_OPTIONAL_LOCKS=0','GIT_CONFIG_NOSYSTEM=1',
+                         '/bin/bash','--noprofile','--norc','-ec',
+                         'set -euo pipefail\numask 022\nmkdir -m 700 /tmp/home\n'+script]
+
+          def isolated(script, mounts, label, seconds=240, stdout=subprocess.PIPE):
+              return run(*container_cmd(script,mounts),timeout=seconds,output=stdout,what=label)
+
+          def host_check():
+              packages = isolated(r'''
+                  test "$(dpkg --print-architecture)" = amd64
+                  test "$(id -u)" != 0
+                  test ! -e /var/run/docker.sock
+                  dpkg-query -W -f='${Package}=${Version}\n'
+              ''', [], 'inventaris Bookworm').decode('ascii').splitlines()
+              names = [s.partition('=')[0] for s in packages]
+              listing = lines(sorted(packages,key=lambda s:s.partition('=')[0]))
+              need(len(set(names)) == len(packages) == 413 and 'bc' not in names and
+                   sha(listing) == '9d7484ed3bf4f21194704dfd9249901d8f1352d38e39872bc876ef8986858616', 'paket M23')
+              need('openssl=3.0.22-1~deb12u2' in packages and 'libssl3=3.0.22-1~deb12u2' in packages,
+                   'versi OpenSSL pada citra')
+              (LOG/'packages.txt').write_bytes(listing)
+              print('Paket dasar',len(names),sha(listing),flush=True)
+              for name in ('bash','gcc-12','g++-12','git','binutils','make','libc6','gzip','gpgv','perl','xz-utils','openssl','libssl3'):
+                  version = packages[names.index(name)].partition('=')[2]
+                  print('Versi host',name,version)
+              status = isolated(r'''
+                  gpgv --keyring /usr/share/keyrings/debian-archive-keyring.gpg --status-fd 1 /pkg/InRelease
+              ''', [(PKG,'/pkg',False)],'gpgv').decode('utf8')
+              wanted = {('4D64FEC119C2029067D6E791F8D2585B8783D481','4D64FEC119C2029067D6E791F8D2585B8783D481'),
+                        ('4CB50190207B4758A3F73A796ED0E7B82643E131','B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8'),
+                        ('B8E5F13176D2A7A75220028078DBA3BC47EF2265','04B54C3CDCA79751B16BC6B5225629DF75B188BD')}
+              good = [s.split() for s in status.splitlines() if s.startswith('[GNUPG:] VALIDSIG ')]
+              need(len(good) == 3 and {(s[2],s[-1]) for s in good} == wanted and not
+                   re.search(r'\b(?:EXPKEYSIG|EXPSIG|REVKEYSIG|KEYEXPIRED|BADSIG|NO_PUBKEY|ERRSIG)\b',status), 'sidik jari M24')
+              for name,(_,n,digest) in FILES.items():
+                  b = (PKG/name).read_bytes()
+                  need(len(b) == n and sha(b) == digest, 'pemeriksaan ulang paket')
+              release = (PKG/'InRelease').read_bytes().split(b'\n\n',1)[1].split(b'-----BEGIN PGP SIGNATURE-----',1)[0]
+              need(sha(release) == 'abcf5882746e0f68171f41adbb4ac01b74b49d62d203379befb9265804311a4f', 'isi InRelease')
+              head = release.decode('utf8')
+              now = datetime.datetime.now(datetime.timezone.utc)
+              dates = re.findall('^Date: (.+)$',head,re.M)
+              until = re.findall('^Valid-Until: (.+)$',head,re.M)
+              need(len(dates) == 1 and email.utils.parsedate_to_datetime(dates[0]) <= now and
+                   all(email.utils.parsedate_to_datetime(x) >= now for x in until) and
+                   'Codename: bookworm' in head.splitlines() and 'Version: 12.15' in head.splitlines(), 'waktu atau distribusi')
+              records = [s.split() for s in head.split('\nSHA256:\n',1)[1].splitlines() if s.endswith(' '+INDEX)]
+              need(records == [[FILES['Packages.xz'][2],str(FILES['Packages.xz'][1]),INDEX]], 'indeks amd64')
+              with lzma.open(PKG/'Packages.xz') as archive:
+                  content = archive.read(50060338)
+              need(len(content) == 50060337, 'ukuran indeks')
+              bc, = [s for s in content.split(b'\n\n') if s.startswith(b'Package: bc\n')]
+              fields = dict(s.split(': ',1) for s in bc.decode().splitlines() if not s.startswith(' ') and ': ' in s)
+              need([fields[k] for k in ('Version','Architecture','Filename','Size','SHA256')] ==
+                   ['1.07.1-3+b1','amd64',DEB,'109648',FILES['bc.deb'][2]], 'identitas bc')
+              isolated(r'''
+                  dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.14
+                  dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libreadline8)" ge 6.0
+                  test "$(dpkg-deb -f /pkg/bc.deb Package)" = bc
+                  test "$(dpkg-deb -f /pkg/bc.deb Architecture)" = amd64
+                  test "$(dpkg-deb -f /pkg/bc.deb Version)" = 1.07.1-3+b1
+                  dpkg-deb -x /pkg/bc.deb /addon
+                  test -x /addon/usr/bin/bc
+                  test ! -L /addon/usr/bin/bc
+              ''', [(PKG,'/pkg',False),(ADDON,'/addon',True)], 'ekstraksi bc')
+              print('Bookworm amd64, bc',FILES['bc.deb'][2],flush=True)
+
+          MOUNTS = [(SRC,'/src',False),(TOOL,'/proton',False),(ADDON,'/addon',False)]
+
+          def preflight(targets):
+              # readelf memeriksa isi ELF secara pasif, sebelum menjalankan Proton.
+              paths = ' '.join('/proton/'+s for s in targets)
+              check = r'''
+                  for dir in /src /proton /addon; do test ! -w "$dir"; done
+                  test "$(git -C /src rev-parse --show-toplevel)" = /src
+                  test "$(git -C /src rev-parse HEAD)" = @CANDIDATE@
+                  test "$(git -C /src/drivers/kernelsu rev-parse --show-toplevel)" = /src/KernelSU
+                  test "$(git -C /src/drivers/kernelsu rev-parse HEAD)" = @DEP@
+                  test "$(git -C /src/drivers/kernelsu rev-list --count HEAD)" = 602
+                  test "$(readlink -e /src/drivers/kernelsu)" = /src/KernelSU/kernel
+                  test -x /bin/bash
+                  for util in make gcc g++ ld git perl awk sed grep find xz gzip which readelf file; do
+                      command -v "$util" >/dev/null
+                  done
+                  test "$(gcc -dumpversion)" = 12
+                  test "$(g++ -dumpversion)" = 12
+                  make --version | grep '^GNU Make 4\.3$' >/dev/null
+                  /usr/bin/ld --version | grep '2\.40' >/dev/null
+                  # Evaluasi statis. Jangan panggil ldd atau biner dari paket di tahap ini.
+                  test ! -s /etc/ld.so.preload
+                  loader=/lib64/ld-linux-x86-64.so.2
+                  test -x "$loader"
+                  declare -A seen=()
+                  queue=(/addon/usr/bin/bc "$loader" @PROGRAMS@)
+                  for ((i=0; i<${#queue[@]}; i++)); do
+                      binary=$(readlink -e -- "${queue[i]}")
+                      [[ "$binary" =~ ^/(proton|addon|usr/lib|lib)/[a-zA-Z0-9_./+-]+$ && -f "$binary" ]]
+                      if [[ -n "${seen[$binary]:-}" ]]; then continue; fi
+                      seen[$binary]=1
+                      printf 'ELF %s\n' "$binary"
+                      sha256sum -- "$binary"
+                      /usr/bin/readelf -hW "$binary" >/tmp/header
+                      grep -Eq 'Class: +ELF64' /tmp/header
+                      grep -Eq 'Machine: +Advanced Micro Devices X86-64' /tmp/header
+                      /usr/bin/readelf -lW "$binary" >/tmp/ph
+                      /usr/bin/readelf -dW "$binary" >/tmp/dyn
+                      if grep -q 'Requesting program interpreter' /tmp/ph; then
+                          grep -Fq "[Requesting program interpreter: $loader]" /tmp/ph
+                      fi
+                      if grep -Eq '\((FILTER|AUXILIARY|AUDIT|DEPAUDIT)\)' /tmp/dyn; then exit 25; fi
+                      sed -nE 's/.*\((RPATH|RUNPATH)\).*\[([^]]*)\].*/\2/p' /tmp/dyn >/tmp/rpaths
+                      test "$(awk '/\((RPATH|RUNPATH)\)/ {n++} END {print n+0}' /tmp/dyn)" -eq "$(wc -l </tmp/rpaths)"
+                      while IFS= read -r search; do
+                          [[ -n "$search" && ":$search:" != *::* ]]
+                          IFS=: read -ra dirs <<<"$search"
+                          for dir in "${dirs[@]}"; do
+                              case "$dir" in
+                                  '$ORIGIN'|'$ORIGIN/'*) dir="${binary%/*}${dir:7}" ;;
+                                  '${ORIGIN}'|'${ORIGIN}/'*) dir="${binary%/*}${dir:9}" ;;
+                              esac
+                              [[ "$dir" =~ ^/[A-Za-z0-9_./+-]+$ ]]
+                              case "$(realpath -m -- "$dir")" in
+                                  /proton/lib|/usr/lib/x86_64-linux-gnu|/lib/x86_64-linux-gnu) ;;
+                                  /proton/lib64) test ! -e /proton/lib64 || exit 26 ;;
+                                  *) exit 26 ;;
+                              esac
+                          done
+                      done </tmp/rpaths
+                      sed -n 's/.*(NEEDED).*\[\([^]]*\)\].*/\1/p' /tmp/dyn >/tmp/libs
+                      test "$(awk '/\(NEEDED\)/ {n++} END {print n+0}' /tmp/dyn)" -eq "$(wc -l </tmp/libs)"
+                      while IFS= read -r lib; do
+                          [[ "$lib" =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]]
+                          resolved=''
+                          for dir in /proton/lib /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu; do
+                              if [[ -f "$dir/$lib" ]]; then
+                                  candidate=$(readlink -e -- "$dir/$lib")
+                                  [[ -z "$resolved" || "$candidate" -ef "$resolved" ]]
+                                  resolved=$candidate
+                              fi
+                          done
+                          test -n "$resolved" || exit 27
+                          printf 'NEEDED %s %s\n' "$lib" "$resolved"
+                          queue+=("$resolved")
+                      done </tmp/libs
+                      cat /tmp/header /tmp/ph /tmp/dyn
+                  done
+              '''.replace('@CANDIDATE@',CANDIDATE).replace('@DEP@',LEGACY).replace('@PROGRAMS@',paths)
+              with (LOG/'elf.txt').open('xb') as report:
+                  isolated(check,MOUNTS,'header ELF dan pustaka',stdout=report)
+              with evidence_file(LOG,'elf.txt') as (report,size):
+                  need(size,'laporan ELF kosong')
+                  print('SHA-256 pemeriksaan ELF',hashlib.file_digest(report,'sha256').hexdigest(),flush=True)
+
+          BUILD = r'''
+              test -w /out
+              test -z "$(ls -A /out)"
+              for dir in /src /proton /addon; do test ! -w "$dir"; done
+              test ! -e /var/run/docker.sock
+              export PATH=/proton/bin:/addon/usr/bin:/usr/bin:/bin
+              test ! -s /etc/ld.so.preload
+              export LD_LIBRARY_PATH=/proton/lib
+              export KBUILD_BUILD_USER=ngk-ci KBUILD_BUILD_HOST=github-actions
+              export ARCH=arm64
+              test "$(which clang)" = /proton/bin/clang
+              test "$(which bc)" = /addon/usr/bin/bc
+              test "$(which gcc)" = /usr/bin/gcc
+              test "$(which aarch64-linux-gnu-elfedit)" = /proton/bin/aarch64-linux-gnu-elfedit
+              test "$(which arm-linux-gnueabi-ld)" = /proton/bin/arm-linux-gnueabi-ld
+              clang --version | grep -F '13.0.0'
+              for prefix in aarch64-linux-gnu- arm-linux-gnueabi-; do
+                  for name in ld as; do
+                      "/proton/bin/$prefix$name" --version | grep -F '2.36.1'
+                  done
+              done
+              /bin/bash --version
+              /usr/bin/make --version
+              gcc --version
+              g++ --version
+              /usr/bin/ld --version
+              bc --version
+              gzip --version
+              git --version
+              printf 'PATH=%s LC_ALL=%s TZ=%s\n' "$PATH" "$LC_ALL" "$TZ"
+              cd /src
+              args=(O=/out ARCH=arm64 CC=clang HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++
+                    CROSS_COMPILE=/proton/bin/aarch64-linux-gnu-
+                    CROSS_COMPILE_ARM32=/proton/bin/arm-linux-gnueabi- V=1)
+              /usr/bin/make "${args[@]}" nogravity_defconfig </dev/null
+              cfg=/out/.config
+              for opt in ARM64 ARM64_4K_PAGES ARCH_SDM845 MACH_XIAOMI_E10 WIREGUARD MODULES MODVERSIONS COMPAT_VDSO BUILD_ARM64_APPENDED_DTB_IMAGE BUILD_ARM64_KERNEL_COMPRESSION_GZIP; do
+                  grep -Fxq "CONFIG_$opt=y" "$cfg" || exit 31
+              done
+              grep -Fxq 'CONFIG_LOCALVERSION="-NoGravityKernel-v4.5.0"' "$cfg"
+              if grep -Eq '^CONFIG_(BUILD_ARM64_DT_OVERLAY|MACH_XIAOMI_E1N)=y$' "$cfg"; then exit 32; fi
+              if grep -Eq '^CONFIG_(IKHEADERS|STACK_VALIDATION)=[ym]$' "$cfg"; then exit 33; fi
+              cp "$cfg" /tmp/defconfig.effective
+              /usr/bin/make -j2 "${args[@]}" all </dev/null
+              cmp /tmp/defconfig.effective "$cfg"
+              test -s /out/scripts/dtc/dtc
+              test -s /out/drivers/net/wireguard/wireguard.o
+              test ! -e /src/scripts/net/wireguard/tools/wg
+              test -L /src/scripts/net/wireguard/tools/wg-quick/wg
+              test "$(git rev-parse HEAD)" = @CANDIDATE@
+          '''.replace('@CANDIDATE@',CANDIDATE)
+          NGK_PY
+      - name: Aturan penyimpanan bukti terenkripsi
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          test -f check.py && test ! -L check.py
+          cat >>check.py <<'NGK_PY'
+
+          # M30. Hanya sertifikat publik DER dan sidik jari SHA-256 milik penerima.
+          # Kunci privat tetap di perangkat. Periksa masa berlaku sebelum setiap run.
+          import base64, contextlib, io, tarfile
+          RECIPIENT_SHA256 = 'c56339faeb114ba579b7d6ea12bb476b1c72c34961c8002c7e5af1ec42bce0dc'
+          RECIPIENT_DER_B64 = 'MIIEDzCCAnegAwIBAgIUUm7AABy1xMpbCwWxlLlkDLBj9s8wDQYJKoZIhvcNAQELBQAwITEfMB0GA1UEAwwWTkdLIEV2aWRlbmNlIFJlY2lwaWVudDAeFw0yNjEyMjUyMjM0MTlaFw0yODEyMjQyMjM0MTlaMCExHzAdBgNVBAMMFk5HSyBFdmlkZW5jZSBSZWNpcGllbnQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDUsHCoNyEdi2CIj79Acr9i8K6Js+/KDYCrjwqT+34HWWf/u8At97+73EXc5vbJHIRUs48aWrhT5QzknunBFqHT4apz5CxSGkkIYxGeUhgwuSndl3+0dE9U6mNHyyfHFAHBnNZvddH+vCP2Rp6JQkbh3HDep4X0RiODkJiShZfrOgZJoJxZSFYtcRaa/P5aD4RaTxaHfegNoPFeN4zJQPiNLsn/934RkGdREirg7YiGMYw4GyDlwkoZnd92ZFovzB/eh8f/lOW6VA4inW3SJGUa03sbZW0ICCPTRT3v3HXclOFK0Lo2yZ7KrrcLmGdtcYYcNakCC4aaPIs5pMS9HYKIje63W20BnZyAf2F1wlMyTpatx6dlt0QPe+tKOBFr2wiAHdXPMz85h6oxOGFuFgP2iBcOZ73VshR/7J4muHGZ0kwbz7EjuAx4pJNpjr5tlrZQKhmfhuajIEnCRLk3s3aAZj3GrLnyliFotTEnfGBLdy+O26yMFfyM4p81mnyYFIcCAwEAAaM/MD0wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCBSAwHQYDVR0OBBYEFM8/Jhg1/3AFU/RvPBX4HjObssOLMA0GCSqGSIb3DQEBCwUAA4IBgQCTPKD9SsHUD5ODurd9ROFL+dbg5qJL5oQtDWR0RsSz9zhvAE4LYyb/4y4h4wc0Vk2bza6KirrsRsOsuczooORE7BQ4GgB3RF70fuN+LRbcqoILCbO5BOqEgV61YELovvsxLw62+1wYXkflCK08yU9kx6rrwEJ6t/4xu0ph7sYkjAf1vBCCYTEjiKpse8OFovWDaiXi1IX+Asoe6sEW731PkSBGPrLmzFrtXd+Dpuv7SkE/LEq9rQS/Ke5ZR2vqp2bghtRha5te60idDMQoKnqqJg8ZTD0kTCjGIppqPcLa/IPsWhawWK+KFKkke9aQLHOeJBgNgz/467gHbFCt3CQUSe99LV4UVOXSmu+4w38/h59tWox2k8uQmZ7PTvyqGO8WAIBiAnmuAUCUOhAkUKw8gPilOulfddQGnjasG14Qk7n4o3Zjjz2Geqc5psghqHZfTo0xSv2lfytZCd/uDfxyk5le5TINQTjYou2ML8cD40zQZaM+lRBAijTVULO2N0M='
+          PUBLIC = ROOT/'public'
+          MiB = 1024**2
+          CERT_MOUNT = [(PUBLIC,'/public',False)]
+          ENCRYPT = r'''
+              exec /usr/bin/openssl cms -encrypt -binary -stream -outform DER -aes-256-gcm \
+                  -recip /public/recipient.pem -keyopt rsa_padding_mode:oaep \
+                  -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          '''
+
+          def recipient_bytes(encoded, pin):
+              need(re.fullmatch(r'[a-f0-9]{64}',pin) and 1 <= len(encoded) <= 16384,
+                   'penerima bukti belum disetujui')
+              der = base64.b64decode(encoded,validate=True)
+              need(base64.b64encode(der).decode('ascii') == encoded and sha(der) == pin,
+                   'sidik jari penerima')
+              return der
+
+          def recipient_check(der):
+              PUBLIC.mkdir()
+              (PUBLIC/'recipient.der').write_bytes(der)
+              pem = isolated(r'''
+                  cd /public
+                  openssl x509 -inform DER -in recipient.der -outform DER | cmp - recipient.der
+                  openssl x509 -inform DER -in recipient.der -outform PEM >/tmp/owner.pem
+                  cd /tmp
+                  openssl verify -check_ss_sig -trusted owner.pem owner.pem >/dev/null
+                  openssl x509 -in owner.pem -noout -checkend 604800 >/dev/null
+                  openssl x509 -in owner.pem -noout -text >details
+                  grep -Eq 'Public Key Algorithm: rsaEncryption$' details
+                  grep -Eq 'Public-Key: \((3072|4096) bit\)' details
+                  openssl x509 -in owner.pem -pubkey -noout | openssl pkey -pubin -pubcheck -noout >/dev/null
+                  cat owner.pem
+              ''',CERT_MOUNT,'validasi penerima')
+              need(pem.startswith(b'-----BEGIN CERTIFICATE-----\n') and len(pem) <= 20000,'format penerima')
+              (PUBLIC/'recipient.pem').write_bytes(pem)
+              trial = isolated("printf 'NGK-M29' | " + ENCRYPT.strip(),CERT_MOUNT,'uji enkripsi')
+              need(400 < len(trial) < 16384 and trial.startswith(b'\x30\x80'), 'uji CMS')
+
+          # Tiap jalur ditetapkan pengendali. Jangan memakai glob, daftar dari build atau isi outputs.json.
+          LOG_FILES = ('ngk.inputs','KernelSU.inputs','proton.inputs','packages.txt','elf.txt','build.log','outputs.json')
+          BOOT = 'arch/arm64/boot/'
+          REQUIRED = ('System.map','Module.symvers','modules.builtin','include/config/auto.conf',
+                      'include/generated/utsrelease.h','include/generated/compile.h',
+                      'drivers/net/wireguard/wireguard.o','arch/arm64/kernel/vdso/vdso.so',
+                      'arch/arm64/kernel/vdso32/vdso.so','scripts/dtc/dtc',
+                      'vmlinux','.config','include/config/kernel.release',BOOT+'Image',
+                      BOOT+'Image.gz',BOOT+'Image.gz-dtb',BOOT+'dts/qcom/beryllium-mp-v2.1.dtb')
+          OPTIONAL = ('.vmlinux.cmd','init/.main.o.cmd','drivers/net/wireguard/.wireguard.o.cmd',
+                      'arch/arm64/kernel/vdso/.vdso.so.dbg.cmd','arch/arm64/kernel/vdso32/.vdso.so.raw.cmd',
+                      BOOT+'.Image.cmd',BOOT+'.Image.gz.cmd',BOOT+'.Image.gz-dtb.cmd') + tuple(
+                      f'lib/raid6/{dot}neon{i}.o{suffix}' for i in (1,2,4,8) for dot,suffix in (('',''),('.','.cmd')))
+          LIMITS = {'build.log':512*MiB,'vmlinux':2048*MiB,'.config':MiB,'include/config/kernel.release':256}
+
+          @contextlib.contextmanager
+          def evidence_file(folder, name):
+              # Buka setiap direktori lewat fd. Hilang berbeda dari tautan, pipe atau tipe tak aman.
+              need((folder == LOG and name in LOG_FILES) or (folder == OUT and name in REQUIRED+OPTIONAL),
+                   'di luar daftar bukti')
+              parts = name.split('/')
+              need(all(p not in ('','.','..','.git') for p in parts),'jalur bukti')
+              with contextlib.ExitStack() as stack:
+                  flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                  fd = os.open(folder,flags)
+                  stack.callback(os.close,fd)
+                  for segment in parts[:-1]:
+                      fd = os.open(segment,flags,dir_fd=fd)
+                      stack.callback(os.close,fd)
+                  before = os.stat(parts[-1],dir_fd=fd,follow_symlinks=False)
+                  need(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_uid == os.getuid()
+                       and 0 <= before.st_size <= LIMITS.get(name,128*MiB),'tipe atau ukuran bukti')
+                  raw = os.open(parts[-1],os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,dir_fd=fd)
+                  stream = stack.enter_context(os.fdopen(raw,'rb'))
+                  def unchanged():
+                      now = os.fstat(stream.fileno())
+                      need(os.path.samestat(before,now) and now.st_nlink == 1 and now.st_size == before.st_size
+                           and now.st_ctime_ns == before.st_ctime_ns,'bukti berubah')
+                  unchanged()
+                  yield stream,before.st_size
+                  unchanged()
+
+          class Meter:
+              def __init__(self,stream):
+                  self.stream = stream
+                  self.digest = hashlib.sha256()
+              def read(self,n):
+                  block = self.stream.read(n)
+                  self.digest.update(block)
+                  return block
+
+          def archive_evidence(pipe,stage,expected):
+              complete = expected is not None
+              need((complete and stage == 'complete' and set(expected) == set(REQUIRED)) or
+                   (not complete and stage in ('preflight','build','outputs')), 'status hasil')
+              records, missing = {}, []
+              total = 0
+              with tarfile.open(fileobj=pipe,mode='w|gz',format=tarfile.USTAR_FORMAT) as archive:
+                  def add(path,stream,size):
+                      item = tarfile.TarInfo(path)
+                      item.mode,item.size = 0o600,size
+                      meter = Meter(stream)
+                      archive.addfile(item,meter)
+                      return meter.digest.hexdigest()
+                  for folder,names in ((LOG,LOG_FILES),(OUT,REQUIRED+OPTIONAL)):
+                      for name in names:
+                          label = folder.name+'/'+name
+                          with contextlib.ExitStack() as stack:
+                              try:
+                                  f,n = stack.enter_context(evidence_file(folder,name))
+                              except FileNotFoundError:
+                                  need(not complete or name in OPTIONAL,'bukti wajib hilang')
+                                  missing.append(label)
+                                  continue
+                              need(n or not complete or name in OPTIONAL,'bukti wajib kosong')
+                              total += n
+                              need(total <= 3072*MiB,'batas total bukti')
+                              digest = add(label,f,n)
+                              if complete and folder == OUT and name in REQUIRED:
+                                  need(expected[name] == digest,'hash bukti berubah')
+                              records[label] = {'bytes':n,'sha256':digest}
+                  need(records and 'evidence/proton.inputs' in records,'inventaris kosong')
+                  manifest = {'schema':1,'stage':stage,'status':'complete' if complete else 'partial',
+                      'repository':FORK,'run':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],
+                      'controller':os.environ['CONTROL'],'checker_sha256':sha(Path(__file__).read_bytes()),
+                      'reference':NGK,'candidate':CANDIDATE,'candidate_tree':CANDIDATE_TREE,'dependency':LEGACY,
+                      'proton':PROTON,'image':IMAGE,'image_id':IMAGE_ID,'bc_sha256':FILES['bc.deb'][2],
+                      'recipient_sha256':RECIPIENT_SHA256,'bytes':total,'files':records,'missing':missing}
+                  data = (json.dumps(manifest,sort_keys=True,separators=(',',':'))+'\n').encode('ascii')
+                  digest = add('manifest.json',io.BytesIO(data),len(data))
+              return digest,len(records),total
+
+          def seal_evidence(stage,expected=None):
+              # Hanya stdin menuju CMS. Tidak ada salinan tar polos atau mount ke direktori build.
+              name = 'ngk-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'.cms'
+              path = ROOT/name
+              command = container_cmd(ENCRYPT,CERT_MOUNT,interactive=True)
+              with path.open('xb') as dest:
+                  with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=dest,stderr=subprocess.DEVNULL,
+                                        env=SAFE_ENV) as proc:
+                      try:
+                          with proc.stdin:
+                              manifest,count,total = archive_evidence(proc.stdin,stage,expected)
+                          need(proc.wait(timeout=180) == 0,'enkripsi CMS')
+                      finally:
+                          if proc.poll() is None:
+                              proc.kill()
+              st = path.lstat()
+              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+                   and 400 < st.st_size < 3200*MiB,'arsip terenkripsi')
+              with path.open('rb') as f:
+                  need(f.read(2) == b'\x30\x80','format CMS streaming')
+                  f.seek(0)
+                  digest = hashlib.file_digest(f,'sha256').hexdigest()
+              print('Bukti',stage,count,total,'manifest SHA-256',manifest,'CMS SHA-256',digest,flush=True)
+              with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as output:
+                  output.write(f'cms_sha256={digest}\nready=true\n')
+
+          NGK_PY
+      - name: Aturan pembandingan keluaran dengan HotFix
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          test -f check.py && test ! -L check.py
+          cat >>check.py <<'NGK_PY'
+
+          # U02 mencatat hasil percobaan. Penerimaan fitur dan boot tetap terpisah.
+          REF_DTB = '''6aecb9890ef91f34abff6f5289c4d55b2ef56e37915952f56cb830d23a7ed36f
+          4e5fd11d9a114fc186800da3c71d98dde55883bff22bc4c920369422b8b1144b
+          c88bb8d9ac8fa58fa33d7fa3d17bdd878f60c912182b133006509eba72e7df38
+          e736d1738044b62c3f61d80b9e90f0bf5467fa7f9993f433f6760566c0298cdc
+          c857bee5a19526b8e867b509ef1f6f197afe338e5ddb99d7c64c1dafa979a105
+          1285f3da7e016a9e82f95103280db0be93e1fc4d437019b63b084a0c9c649f04
+          d450a0188c6fb558401fc2eaf44a7ad07c54b817a75fd942bc10a5d6532923da
+          3184a53357c1c2ed9f09828ed54040b800d0263be4cd0cff71119f90e997591f
+          1cfe6b1c74551128a0eb64bb184a314df2621b2003e928f9e5813511fded4f16
+          c63d5bff3fc15d887368241056fc35c6aa35571fd4fffaa24c84ba0273d505c6
+          b31bab42cb809df888e8af407a9132e1456cc8496c1dbffa749a79e532a8d6ac
+          57344ebcd0e8674f6226baf26a66d7cf95a8c5fbfc9060a7995b0a7d140874ef
+          909ebb092b949343ab1897e2b9138eb655b28fd0b7fb0664e2e7f2ed7b805adc
+          1d8b8248f1de3b1081258ac3e11a0bfe31057085a0fd5419eac2bcf73f98deb0
+          e44e9c4c0045a5202f4dd1f1d94f02d78b5e202f900be0de867b53055c60a45b
+          bda2cfbf3a0f3a723381535c8dc9b9f463d0cbde4b23b71e8c13c6fefe38e0a3
+          7461c74a909b44fc308c8ca234f38d25ed2dd1e7a08c152df8aea03be91abb22
+          88c975fafaa699cffc7914dbb75f5b76ca28d5242bf8a4541f7c56245e228843
+          d1a7c2546cd9aad14868d7c53a1cd7bc1c5bf2ddd7700cb65a49c171a6698de1
+          ecdbdeaee61df60df9404a8b7fead1fa7c7d0045696ec873d90601b420942384
+          f6c8fb52cf12d47e6bf0f89ac74d0d8a261329a2fb70073862313829708cb3b1
+          9636ac1d79b0cde15553c9399fe97c7f4a973b61518f1bb86e9155a356466bd3
+          8d534376ad91e101a5dfff6598dbefac62d77771ecf21aaa47214ac82910b8c7
+          6d1035595808aa82a8791ff2df95c32b64b024baf62f12630b82728ba46e008a
+          ef861c8cb4746c5bbc8925e8e5c63a0ddf8129020426c647b95479b90f120806
+          29924bb75f2a2e9b63d07b12c32bca7148c70e6fa8ebc0373e3c8ee73e0eb00a
+          71d9047116ecefd0bffd0466eda1e32a8e218ffda7f1b12c7fd0de705efd8469
+          d1f13e5072d4f5d2834d60391dfe347778b8f1f12325fececfa6a81bd5de8eab
+          1301703bb12895c786df7cd00e705f2029b3daf9833e9adc6e7b11899fc92e59'''.split()
+
+          def inspect_dtb(data):
+              hashes = []
+              while data:
+                  need(len(data) >= 40 and len(hashes) < 128, 'batas FDT')
+                  magic, size = struct.unpack_from('>II',data)
+                  need(magic == 0xd00dfeed and 40 <= size <= len(data), 'header FDT')
+                  hashes.append(sha(data[:size]))
+                  data = data[size:]
+              need(hashes, 'DTB kosong')
+              return hashes
+
+          def image_parts(img, gz, joined):
+              need(img[56:60] == b'ARM\x64' and joined.startswith(gz), 'header Image atau gabungan')
+              raw = zlib.decompressobj(16+zlib.MAX_WBITS)
+              need(raw.decompress(gz,len(img)+1) == img and raw.eof and not raw.unused_data,
+                   'muatan gzip')
+              return inspect_dtb(joined[len(gz):])
+
+          def outputs():
+              # Jangan ikuti tautan atau membuka pipe dari ruang kerja kernel.
+              evidence = {}
+              def record(p, read=False):
+                  with evidence_file(OUT,p) as (f,size):
+                      need(size > 0,'keluaran kosong')
+                      if read:
+                          data = f.read()
+                          evidence[p] = sha(data)
+                          return data
+                      evidence[p] = hashlib.file_digest(f,'sha256').hexdigest()
+              for p in REQUIRED:
+                  if p not in ('.config','include/config/kernel.release',BOOT+'Image',BOOT+'Image.gz',BOOT+'Image.gz-dtb'):
+                      record(p)
+              cfg = record('.config',True).splitlines()
+              release = record('include/config/kernel.release',True).strip()
+              need(re.fullmatch(rb'4\.9\.337-NoGravityKernel-v4\.5\.0[-A-Za-z0-9.+_]*',release), 'release NGK')
+              need(b'CONFIG_HZ=300' in cfg and b'CONFIG_ARM64_4K_PAGES=y' in cfg,'HZ atau ukuran halaman')
+              img,gz,joined = (record(BOOT+p,read=True) for p in ('Image','Image.gz','Image.gz-dtb'))
+              hashes = image_parts(img,gz,joined)
+              target = BOOT+'dts/qcom/beryllium-mp-v2.1.dtb'
+              need(set(evidence) == set(REQUIRED),'cakupan keluaran')
+              need(hashes.count(evidence[target]) == 1, 'DTB MP v2.1 tidak unik')
+              print('Release',release.decode(),'DTB',len(hashes),'acuan',len(REF_DTB))
+              for i,h in enumerate(hashes,1):
+                  print('DTB',i,h,'nomor acuan',REF_DTB.index(h)+1 if h in REF_DTB else 0)
+              print('Urutan dan isi sesuai M02', hashes == REF_DTB,
+                    'target cocok byte',evidence[target] == REF_DTB[26])
+              for p,digest in sorted(evidence.items()):
+                  print('SHA-256',p,digest)
+              markers = '''schedutil blu_schedutil schedtune walt exp_util cpu_input_boost input_boost_freq_lp dynamic_stune_boost devfreq_boost adrenoboost max_clock_mhz kgsl adreno force_fast_charge wakelock_blocker battery_charging_enabled smblib thermal_message lock_sconfig klapse kcal dsi_panel novatek focaltech goodix dt2w haptic dts_eagle sound_control wcd934x msm_camera ext4 f2fs exfat sdfat zen-iosched fiops maple anxiety bfq zram lowmemorykiller lz4 zstd westwood bbr wireguard qcacld-3.0 cnss bluetooth xpad playstation hid-sony joydev binder_alloc SELinux audit'''.split()
+              image_lower = img.lower()
+              absent = [v for v in markers if v.lower().encode() not in image_lower]
+              print('Penanda M06 tidak ditemukan',len(absent),'dari',len(markers),','.join(absent))
+              keys = '''SCHED_WALT SCHED_TUNE CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_BLU_SCHEDUTIL CPU_INPUT_BOOST DYNAMIC_STUNE_BOOST DEVFREQ_BOOST QCOM_KGSL DEVFREQ_GOV_QCOM_ADRENO_TZ FORCE_FAST_CHARGE BOEFFLA_WL_BLOCKER THERMAL THERMAL_TSENS CPU_THERMAL DEVFREQ_THERMAL KLAPSE BACKLIGHT_LCD_SUPPORT TOUCHSCREEN_NT36xxx TOUCHSCREEN_FTS FINGERPRINT_FPC_TEE FINGERPRINT_GOODIX_TA LEDS_QPNP_HAPTICS SOUND AINUR_DTS_SW SND_SOC_SDM845 MEDIA_CAMERA_SUPPORT SPECTRA_CAMERA SCSI_UFSHCD SCSI_UFS_QCOM EXT4_FS F2FS_FS EXFAT_FS IOSCHED_NOOP IOSCHED_DEADLINE IOSCHED_ZEN IOSCHED_MAPLE IOSCHED_FIOPS IOSCHED_SIO IOSCHED_CFQ IOSCHED_ANXIETY IOSCHED_BFQ ZRAM ZSMALLOC ANDROID_LOW_MEMORY_KILLER CRYPTO_LZ4 CRYPTO_ZSTD TCP_CONG_WESTWOOD TCP_CONG_BBR WIREGUARD QCA_CLD_WLAN WLAN BT USB_CONFIGFS_F_HID JOYSTICK_XPAD JOYSTICK_XPAD_FF HID_PLAYSTATION HID_SONY ANDROID_BINDER_IPC SECURITY_SELINUX AUDIT MODVERSIONS MODULE_UNLOAD'''.split()
+              for key in keys + ['LTO','LTO_CLANG','THINLTO','KERNEL_MODE_NEON','RAID6_PQ','COMPAT_VDSO']:
+                  print(key,'y' if f'CONFIG_{key}=y'.encode() in cfg else
+                            'm' if f'CONFIG_{key}=m'.encode() in cfg else 'tidak aktif atau tidak ditemukan')
+              (LOG/'outputs.json').write_text(json.dumps({'files':evidence,'dtb':hashes},sort_keys=True))
+              print('Pemeriksaan M06 hanya pembanding statis. Tinjau setiap perbedaan di U04.')
+              if hashes != REF_DTB:
+                  print('Selisih M02 harus ditinjau di U03. Jangan melengkapi dari ZIP.')
+
+              return evidence
+
+          def run_build():
+              need(not any(OUT.iterdir()), 'keluaran tidak kosong')
+              with (LOG/'build.log').open('xb') as stream:
+                  isolated(BUILD,MOUNTS+[(OUT,'/out',True)],'build U02',seconds=7200,stdout=stream)
+
+          def report_log():
+              path = LOG/'build.log'
+              if not path.exists():
+                  return
+              # Hanya hitungan dan hash ke log publik. Teks kompilasi dianggap data tak tepercaya.
+              digest = hashlib.sha256()
+              counters = collections.Counter()
+              tokens = (b'warning:',b'error:',b'ld.lld',b'ld.bfd',b'ld.gold',b'-mllvm',b'polly',
+                        b'-flto',b'+sve',b'-mgeneral-regs-only',b'raid6/neon',b'vdso32/',
+                        b'vdso/',b'link-vmlinux.sh',b'scripts/dtc/dtc',b'wireguard.o',b'_shipped')
+              with evidence_file(LOG,'build.log') as (f,_):
+                  for line in iter(lambda:f.readline(4*MiB+1),b''):
+                      need(len(line) <= 4*MiB,'baris log terlalu panjang')
+                      digest.update(line)
+                      for token in tokens:
+                          if token in line:
+                              counters[token] += 1
+              print('SHA-256 log',digest.hexdigest())
+              for token in tokens:
+                  print('Baris memuat',token.decode(),counters[token])
+
+          def main():
+              os.umask(0o077)
+              need(os.environ.get('GITHUB_ACTIONS') == 'true' and sys.platform == 'linux' and
+                   sys.version_info >= (3,11) and os.getuid() != 0, 'pengendali')
+              for flag in ('GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','GITHUB_REPOSITORY_ID'):
+                  need(os.environ[flag].isdigit(),'identitas runner')
+              need(os.environ['GITHUB_REPOSITORY_ID'] == '1511277800' and
+                   os.environ['GITHUB_REPOSITORY'] == FORK, 'kendali fork')
+              check_id(CANDIDATE, os.environ['CONTROL'])
+              der = recipient_bytes(RECIPIENT_DER_B64,RECIPIENT_SHA256)
+              for path in (OUT,LOG,PKG,ADDON,HOME):
+                  path.mkdir()
+              free = shutil.disk_usage(ROOT).free
+              print('Byte tersedia',free,'Python',sys.version_info[:3],flush=True)
+              need(free > 8*1024**3,'ruang kerja tidak cukup')
+              for name in ('Aa','aa'):
+                  (HOME/name).touch(exist_ok=False)
+              for args in [('git','--version'),('docker','--version')]:
+                  version = run(*args).decode('ascii').strip()
+                  need(re.fullmatch(r'[a-zA-Z0-9 ,.+_/-]{1,160}',version), 'teks versi host')
+                  print(version,flush=True)
+              print('Tahap pengambilan input terkunci',flush=True)
+              acquire()
+              print('Tahap inventaris Git dan SHA-256',flush=True)
+              sources = {root:examine(root) for root in LOCK}
+              src,links = sources[SRC]
+              check_layout(src,links,sources[DEP][0])
+              print('Tahap verifikasi host tanpa jaringan',flush=True)
+              targets = tool_paths(sources[TOOL][0])
+              host_check()
+              recipient_check(der)
+              for root in (DEP,TOOL,SRC):
+                  checkout_verified(root,sources[root][0])
+              def verify_all():
+                  for root in (DEP,TOOL,SRC):
+                      audit(root,*sources[root])
+              verify_all()
+              post_ok = False
+              stage = 'preflight'
+              try:
+                  try:
+                      preflight(targets)
+                      stage = 'build'
+                      print('Mulai pengukuran U02 di container terisolasi',flush=True)
+                      run_build()
+                  finally:
+                      try:
+                          verify_all()
+                          post_ok = True
+                      finally:
+                          report_log()
+                  stage = 'outputs'
+                  expected = outputs()
+              except Exception:
+                  if not post_ok:
+                      raise
+                  try:
+                      seal_evidence(stage)
+                  except Exception as err:
+                      print('Bukti parsial tidak lolos',type(err).__name__,flush=True)
+                  raise
+              seal_evidence('complete',expected)
+              print('Pengukuran selesai. Tinjauan U03–U05 dan keselamatan boot masih terbuka.')
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except Stop as e:
+                  print('Pemeriksaan berhenti:',e,flush=True)
+                  sys.exit(1)
+              except Exception as e:
+                  import traceback
+                  print('Gagal',type(e).__name__,'baris pengendali',
+                        [x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename == __file__])
+                  sys.exit(1)
+          NGK_PY
+      - name: Verifikasi masukan lalu uji NGK pada runner terisolasi
+        id: measure
+        run: |
+          set -euo pipefail
+          umask 077
+          cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
+          [[ -f check.py && ! -L check.py ]]
+          printf '%s  check.py\n' 'c4337e9a4b29011c938fe73e1a3b571f3a23f37b1ffc3258b7f17a8751c1d3cf' | sha256sum -c -
+          python3 -I -B check.py
+      - name: Simpan satu CMS dari percobaan ini selama tujuh hari
+        id: upload
+        if: ${{ !cancelled() && steps.measure.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/ngk-${{ github.run_id }}/ngk-${{ github.run_id }}-${{ github.run_attempt }}.cms
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: false
+      - name: Cocokkan ID dan SHA-256 artefak dengan berkas CMS
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.upload.outcome == 'success') }}
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          REMOTE_SHA: ${{ steps.upload.outputs.artifact-digest }}
+          LOCAL_SHA: ${{ steps.measure.outputs.cms_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$LOCAL_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$REMOTE_SHA" == "$LOCAL_SHA" ]]
+          printf 'Artefak %s, SHA-256 %s\n' "$ARTIFACT_ID" "$LOCAL_SHA"
