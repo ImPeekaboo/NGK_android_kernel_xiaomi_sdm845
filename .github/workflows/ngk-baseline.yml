@@ -755,9 +755,43 @@ jobs:
               test "$(which gcc)" = /usr/bin/gcc
               test "$(which aarch64-linux-gnu-elfedit)" = /proton/bin/aarch64-linux-gnu-elfedit
               test "$(which arm-linux-gnueabi-ld)" = /proton/bin/arm-linux-gnueabi-ld
+              # Keep Debian host tools separate from the Proton target toolchain.
+              readonly host_prefix=-B/usr/bin/
+              check_host_tool() {
+                  local resolved=$1 expected=$2
+                  [[ "$expected" == /usr/bin/* && "$resolved" == "$expected" ]]
+              }
+              for driver in /usr/bin/gcc /usr/bin/g++; do
+                  sha256sum -- "$driver"
+                  for tool in as ld; do
+                      selected=$("$driver" "$host_prefix" "-print-prog-name=$tool")
+                      [[ "$selected" == /* && -f "$selected" && -x "$selected" ]]
+                      resolved=$(readlink -e -- "$selected")
+                      expected=$(readlink -e -- "/usr/bin/$tool")
+                      printf 'Host tool %s %s %s %s expected %s\n' "$driver" "$tool" "$selected" "$resolved" "$expected"
+                      check_host_tool "$resolved" "$expected" || exit 34
+                      sha256sum -- "$resolved"
+                  done
+                  case "$driver" in
+                      /usr/bin/gcc) language=c ;;
+                      /usr/bin/g++) language=c++ ;;
+                  esac
+                  probe="/tmp/host-$language"
+                  printf 'int main(void) { return 0; }\n' | "$driver" "$host_prefix" -x "$language" - -o "$probe"
+                  [[ -f "$probe" && -s "$probe" && ! -L "$probe" ]]
+                  /usr/bin/readelf -hW "$probe" >"$probe.header"
+                  grep -Eq 'Class: +ELF64' "$probe.header"
+                  grep -Eq 'Machine: +Advanced Micro Devices X86-64' "$probe.header"
+                  /usr/bin/readelf -lW "$probe" >"$probe.programs"
+                  grep -Fq '[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]' "$probe.programs"
+                  printf 'Host link passed %s %s\n' "$driver" "$language"
+              done
               clang --version | grep -F '13.0.0'
               for prefix in aarch64-linux-gnu- arm-linux-gnueabi-; do
                   for name in ld as; do
+                      target_tool="/proton/bin/$prefix$name"
+                      test "$(command -v "$prefix$name")" = "$target_tool"
+                      printf 'Target tool %s\n' "$target_tool"
                       "/proton/bin/$prefix$name" --version | grep -F '2.36.1'
                   done
               done
@@ -771,11 +805,15 @@ jobs:
               git --version
               printf 'PATH=%s LC_ALL=%s TZ=%s\n' "$PATH" "$LC_ALL" "$TZ"
               cd /src
-              args=(O=/out ARCH=arm64 CC=clang HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++
+              args=(O=/out ARCH=arm64 CC=clang
+                    "HOSTCC=/usr/bin/gcc $host_prefix" "HOSTCXX=/usr/bin/g++ $host_prefix"
                     CROSS_COMPILE=/proton/bin/aarch64-linux-gnu-
                     CROSS_COMPILE_ARM32=/proton/bin/arm-linux-gnueabi- V=1)
               /usr/bin/make "${args[@]}" nogravity_defconfig </dev/null
+              [[ -f /out/scripts/basic/fixdep && -x /out/scripts/basic/fixdep && ! -L /out/scripts/basic/fixdep ]]
+              sha256sum -- /out/scripts/basic/fixdep
               cfg=/out/.config
+              [[ -f "$cfg" && -s "$cfg" && ! -L "$cfg" ]]
               for opt in ARM64 ARM64_4K_PAGES ARCH_SDM845 MACH_XIAOMI_E10 WIREGUARD MODULES MODVERSIONS COMPAT_VDSO BUILD_ARM64_APPENDED_DTB_IMAGE BUILD_ARM64_KERNEL_COMPRESSION_GZIP; do
                   grep -Fxq "CONFIG_$opt=y" "$cfg" || exit 31
               done
@@ -1173,7 +1211,7 @@ jobs:
           umask 077
           cd -- "$RUNNER_TEMP/ngk-$GITHUB_RUN_ID"
           [[ -f check.py && ! -L check.py ]]
-          printf '%s  check.py\n' 'adc7d8314608df8e8685c797ec2c9f694b0802de6b55263169c654a9581dc073' | sha256sum -c -
+          printf '%s  check.py\n' 'c6dde5ca03a963b3794a6d5ed219dc837af4e93fa7e237b3c5e2db257b0653cc' | sha256sum -c -
           python3 -I -B check.py
       - name: Upload one encrypted archive for seven days
         id: upload
