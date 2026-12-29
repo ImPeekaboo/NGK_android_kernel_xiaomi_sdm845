@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -18,6 +19,36 @@ def need(ok, message):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def dependency():
+    driver = SRC / 'KernelSU'
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(driver), *args], text=True).strip()
+
+    need(git('rev-parse', '--is-shallow-repository') == 'false', 'Shallow BakaSU history')
+    need(git('rev-parse', 'HEAD') == '61e2ce83055e015e97e1e0f5b303b060b6c6a01f',
+         'Unexpected BakaSU commit')
+    need(git('rev-parse', 'HEAD^{tree}') == 'f458693be1096b4a55ec5341b4daa8b700f45363',
+         'Unexpected BakaSU tree')
+    count = int(git('rev-list', '--count', 'HEAD'))
+    kbuild = (driver / 'kernel/Kbuild').read_text()
+    need('KSU_VERSION := $(shell expr 30000 + $(KSU_LOCAL_VERSION) + 700)' in kbuild,
+         'BakaSU version formula changed')
+    need(count == 4513 and 30000 + count + 700 == 35213, 'Unexpected driver version code')
+    uapi = (driver / 'uapi/supercall.h').read_text()
+    need(re.search(r'KERNEL_SU_UAPI_VERSION\s*=\s*5;', uapi),
+         'Driver UAPI must match installed v4.2.0-rc3 Manager UAPI 5')
+    need('DEFINE_KSU_UAPI_CONST(__u32, EVENT_SERVICES, 4)' in uapi,
+         'Missing UAPI 5 service event')
+    dispatch = (driver / 'kernel/supercall/dispatch.c').read_text()
+    need('case EVENT_SERVICES:' in dispatch and 'services_started = true;' in dispatch,
+         'Missing UAPI 5 service handler; changing version numbers alone is insufficient')
+    susfs = (SRC / 'include/linux/susfs.h').read_text()
+    need(re.search(r'^#define SUSFS_VERSION\s+"v2\.3\.0"$', susfs, re.M),
+         'Unexpected SuSFS backport version')
+    print('BakaSU dependency verified: 61e2ce83 version code 35213 UAPI 5; SuSFS v2.3.0')
 
 
 def variant():
@@ -116,6 +147,7 @@ def outputs():
 
 
 if __name__ == '__main__':
-    need(len(sys.argv) == 2 and sys.argv[1] in ('variant', 'config', 'outputs'),
-         'Usage: verify-ngk.py variant|config|outputs')
-    {'variant': variant, 'config': config, 'outputs': outputs}[sys.argv[1]]()
+    checks = {'dependency': dependency, 'variant': variant, 'config': config, 'outputs': outputs}
+    need(len(sys.argv) == 2 and sys.argv[1] in checks,
+         'Usage: verify-ngk.py dependency|variant|config|outputs')
+    checks[sys.argv[1]]()

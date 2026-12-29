@@ -22,7 +22,7 @@ jobs:
         shell: bash
     env:
       PROTON_SHA: 9fb011b183fe7e69b04b873ef6533b4b077e3c5e
-      BAKASU_SHA: 6803643e19e2e6e8287f96461aabb93bdd6c47fa
+      BAKASU_SHA: 61e2ce83055e015e97e1e0f5b303b060b6c6a01f
       BUILD_IMAGE: docker.io/library/buildpack-deps@sha256:d58d31e7fb9803d0479ba69caa3e077e2653152ab179caa7f8dce7405d60a1d6
     steps:
       - name: Checkout the triggering commit without stored credentials
@@ -41,8 +41,8 @@ jobs:
           git submodule update --init -- KernelSU
           test "$(git -C KernelSU rev-parse --is-shallow-repository)" = false
           test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_SHA"
-          test "$(git -C KernelSU rev-parse 'HEAD^{tree}')" = 1640a3aacaa0f881dac4414192841f399a3b0b42
-          test "$(git -C KernelSU rev-list --count HEAD)" = 4472
+          test "$(git -C KernelSU rev-parse 'HEAD^{tree}')" = f458693be1096b4a55ec5341b4daa8b700f45363
+          test "$(git -C KernelSU rev-list --count HEAD)" = 4513
           test -z "$(git status --porcelain)"
           test -z "$(git -C KernelSU status --porcelain)"
           test "$(readlink drivers/kernelsu)" = ../KernelSU/kernel

@@ -17,7 +17,7 @@ cd /src
 # Check them instead of altering source or building the three other variants.
 python3 ci/verify-ngk.py variant
 test "$(git -C KernelSU rev-parse --is-shallow-repository)" = false
-test "$(git -C drivers/kernelsu rev-parse HEAD)" = 6803643e19e2e6e8287f96461aabb93bdd6c47fa
+python3 ci/verify-ngk.py dependency
 test "$(gcc -dumpversion)" = 12
 make --version | grep '^GNU Make 4\.3$'
 clang --version | grep -F '13.0.0'
