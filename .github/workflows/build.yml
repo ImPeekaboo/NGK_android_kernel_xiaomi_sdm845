@@ -1,0 +1,120 @@
+name: NGK + BakaSU + SuSFS / 10.3.7-NSE
+
+'on':
+  push:
+    branches: [ngk-4.5.0-bakasu-susfs]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ngk-integration-10.3.7-nse
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'ImPeekaboo/NGK_android_kernel_xiaomi_sdm845' && github.ref == 'refs/heads/ngk-4.5.0-bakasu-susfs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROTON_SHA: 9fb011b183fe7e69b04b873ef6533b4b077e3c5e
+      BAKASU_SHA: 6803643e19e2e6e8287f96461aabb93bdd6c47fa
+      BUILD_IMAGE: docker.io/library/buildpack-deps@sha256:d58d31e7fb9803d0479ba69caa3e077e2653152ab179caa7f8dce7405d60a1d6
+    steps:
+      - name: Checkout the triggering commit without stored credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout the exact dependency with full history
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-tree HEAD KernelSU | awk '{print $3}')" = "$BAKASU_SHA"
+          test "$(git config -f .gitmodules submodule.KernelSU.url)" = https://github.com/Baka-SU/BakaSU.git
+          git submodule update --init -- KernelSU
+          test "$(git -C KernelSU rev-parse --is-shallow-repository)" = false
+          test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_SHA"
+          test "$(git -C KernelSU rev-parse 'HEAD^{tree}')" = 1640a3aacaa0f881dac4414192841f399a3b0b42
+          test "$(git -C KernelSU rev-list --count HEAD)" = 4472
+          test -z "$(git status --porcelain)"
+          test -z "$(git -C KernelSU status --porcelain)"
+          test "$(readlink drivers/kernelsu)" = ../KernelSU/kernel
+
+      - name: Prepare the baseline Proton and Debian build environment
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ngk-integration"
+          mkdir -p "$root"/{proton,addon,out,evidence}
+          git -C "$root/proton" init -q
+          git -C "$root/proton" fetch --depth=1 --no-tags https://github.com/kdrag0n/proton-clang.git "$PROTON_SHA"
+          git -C "$root/proton" checkout --detach FETCH_HEAD
+          test "$(git -C "$root/proton" rev-parse HEAD)" = "$PROTON_SHA"
+          test "$(git -C "$root/proton" rev-parse 'HEAD^{tree}')" = bdcbfbc8ad581fccbaba44c5668ee49c46901e67
+          curl --fail --location --retry 2 --output "$root/bc.deb" 'https://deb.debian.org/debian/pool/main/b/bc/bc_1.07.1-3+b1_amd64.deb'
+          echo "baaa4e935c5e3bcd57d4f2f4e7a1ddc67bd4eb8629d98f97a696548849ae01ac  $root/bc.deb" | sha256sum -c -
+          dpkg-deb -x "$root/bc.deb" "$root/addon"
+          docker pull --platform=linux/amd64 "$BUILD_IMAGE"
+          test "$(docker image inspect --format '{{.Id}}' "$BUILD_IMAGE")" = sha256:f23e2d15b9de6536ef536729732dc5a4560ee10ebfc6ecb748b8d24f3deb0156
+          {
+            printf 'source=%s\nbakasu=%s\nproton=%s\nimage=%s\n' "$GITHUB_SHA" "$BAKASU_SHA" "$PROTON_SHA" "$BUILD_IMAGE"
+            git -C KernelSU rev-list --count HEAD
+            git submodule status
+          } > "$root/evidence/inputs.txt"
+
+      - name: Build only 10.3.7-NSE offline in the baseline container
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ngk-integration"
+          docker run --rm --pull=never --network=none --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=1024 \
+            --user "$(id -u):$(id -g)" --hostname=ngk-actions \
+            --tmpfs /tmp:rw,nosuid,nodev,size=1024m,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
+            --mount "type=bind,src=$root/proton,dst=/proton,readonly" \
+            --mount "type=bind,src=$root/addon,dst=/addon,readonly" \
+            --mount "type=bind,src=$root/out,dst=/out" \
+            --entrypoint /usr/bin/env "$BUILD_IMAGE" \
+            -i HOME=/tmp/home LC_ALL=C TZ=UTC \
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin GIT_OPTIONAL_LOCKS=0 \
+            GIT_CONFIG_NOSYSTEM=1 /bin/bash /src/ci/build-ngk.sh \
+            2>&1 | tee "$root/evidence/build.log"
+
+      - name: Preserve partial logs, resolved config and output evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ngk-integration"
+          mkdir -p "$root/evidence"
+          for name in .config System.map Module.symvers modules.builtin \
+            vmlinux include/generated/compile.h include/generated/utsrelease.h \
+            include/config/kernel.release arch/arm64/boot/Image \
+            arch/arm64/boot/Image.gz arch/arm64/boot/Image.gz-dtb \
+            arch/arm64/boot/.Image.gz-dtb.cmd; do
+            if [[ -f "$root/out/$name" ]]; then
+              mkdir -p "$root/evidence/out/$(dirname "$name")"
+              cp "$root/out/$name" "$root/evidence/out/$name"
+            fi
+          done
+          if [[ -f "$root/out/.config" ]]; then
+            cp "$root/out/.config" "$root/evidence/resolved.config"
+          fi
+          git status --porcelain > "$root/evidence/post-build-status.txt"
+          git -C KernelSU status --porcelain >> "$root/evidence/post-build-status.txt"
+          test ! -s "$root/evidence/post-build-status.txt"
+          tar -czf "$RUNNER_TEMP/ngk-integration-evidence.tar.gz" -C "$root/evidence" .
+
+      - name: Upload build evidence (not an installer ZIP)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ngk-10.3.7-NSE-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ngk-integration-evidence.tar.gz
+          retention-days: 7
+          if-no-files-found: error
