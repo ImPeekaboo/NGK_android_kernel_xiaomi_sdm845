@@ -312,3 +312,8 @@ source "fs/nls/Kconfig"
 source "fs/dlm/Kconfig"
 
 endmenu
+
+config KSU_SUSFS_AUTO_MOUNT_SOURCE_SPOOF
+	bool "Enable spoofing of susfs auto mount source"
+	depends on KSU_SUSFS_SUS_MOUNT
+	default y

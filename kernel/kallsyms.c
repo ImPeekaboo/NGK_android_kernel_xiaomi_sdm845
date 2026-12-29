@@ -26,6 +26,9 @@
 #include <linux/compiler.h>
 
 #include <asm/sections.h>
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+#include <linux/susfs_def.h>
+#endif // #ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 
 #ifdef CONFIG_KALLSYMS_ALL
 #define all_var 1
@@ -608,8 +611,67 @@ static int s_show(struct seq_file *m, void *p)
 		seq_printf(m, "%pK %c %s\t[%s]\n", (void *)iter->value,
 			   type, iter->name, iter->module_name);
 	} else
+#ifndef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
 			   iter->type, iter->name);
+#else
+	{
+		/* First-char dispatch: skip the prefix chain for the vast
+		 * majority of symbols that cannot match any of them. */
+		const char *sym_name = iter->name;
+		bool hide_symbol = false;
+
+		if (likely(sym_name)) {
+			switch (sym_name[0]) {
+			case 'k':
+				hide_symbol = susfs_starts_with(sym_name, "ksu_") ||
+					susfs_starts_with(sym_name, "ksud") ||
+					susfs_starts_with(sym_name, "kernelsu");
+				break;
+			case '_':
+				hide_symbol = susfs_starts_with(sym_name, "__ksu_") ||
+					susfs_starts_with(sym_name, "__initcall__kmod_kernelsu");
+				break;
+			case 's':
+				hide_symbol = susfs_starts_with(sym_name, "susfs_") ||
+					susfs_starts_with(sym_name, "setup_selinux") ||
+					susfs_starts_with(sym_name, "setenforce");
+				break;
+			case 'i':
+				hide_symbol = susfs_starts_with(sym_name, "is_ksu_") ||
+					susfs_starts_with(sym_name, "is_manager_") ||
+					susfs_starts_with(sym_name, "is_zygote");
+				break;
+			case 'e':
+				hide_symbol = susfs_starts_with(sym_name, "escape_to_");
+				break;
+			case 't':
+				hide_symbol = susfs_starts_with(sym_name, "track_throne") ||
+					susfs_starts_with(sym_name, "try_umount");
+				break;
+			case 'o':
+				hide_symbol = susfs_starts_with(sym_name, "on_post_fs_data");
+				break;
+			case 'a':
+				hide_symbol = susfs_starts_with(sym_name, "apply_kernelsu");
+				break;
+			case 'h':
+				hide_symbol = susfs_starts_with(sym_name, "handle_sepolicy");
+				break;
+			case 'g':
+				hide_symbol = susfs_starts_with(sym_name, "getenforce");
+				break;
+			default:
+				break;
+			}
+		}
+		if (unlikely(hide_symbol)) {
+			return 0;
+		}
+		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
+			   iter->type, iter->name);
+	}
+#endif
 	return 0;
 }
 
