@@ -48,7 +48,7 @@ def directives(text):
 def config():
     cfg = directives((OUT / '.config').read_text())
     original = directives((SRC / 'arch/arm64/configs/nogravity_defconfig').read_text())
-    enabled = '''ARM64 ARM64_4K_PAGES ARCH_SDM845 MACH_XIAOMI_E10 BERYLLIUM
+    enabled = '''ARM64 ARM64_4K_PAGES ARCH_SDM845 MACH_XIAOMI_E10
         WIREGUARD MODULES MODVERSIONS COMPAT_VDSO KALLSYMS
         BUILD_ARM64_APPENDED_DTB_IMAGE BUILD_ARM64_KERNEL_COMPRESSION_GZIP'''.split()
     for key in enabled:
